@@ -1,0 +1,149 @@
+# healthcare_monitoring.py
+
+import json, time, psycopg2, smtplib
+import numpy as np
+import pandas as pd
+from kafka import KafkaProducer, KafkaConsumer
+from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import IsolationForest
+from tensorflow.keras.models import Model
+from tensorflow.keras.layers import Input, Dense
+from tensorflow.keras.optimizers import Adam
+from flask import Flask, render_template
+from email.mime.text import MIMEText
+
+# -----------------------------
+# Database Setup
+# -----------------------------
+conn = psycopg2.connect("dbname=health user=postgres password=yourpassword host=localhost")
+cur = conn.cursor()
+cur.execute("""
+CREATE TABLE IF NOT EXISTS anomalies (
+    id SERIAL PRIMARY KEY,
+    heart_rate FLOAT,
+    spo2 FLOAT,
+    temperature FLOAT,
+    blood_pressure FLOAT,
+    score FLOAT,
+    severity TEXT,
+    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+""")
+conn.commit()
+
+# -----------------------------
+# ML Model Setup
+# -----------------------------
+def build_autoencoder(input_dim):
+    input_layer = Input(shape=(input_dim,))
+    encoder = Dense(2, activation="relu")(input_layer)
+    decoder = Dense(input_dim, activation="linear")(encoder)
+    autoencoder = Model(inputs=input_layer, outputs=decoder)
+    autoencoder.compile(optimizer=Adam(learning_rate=0.01), loss="mse")
+    return autoencoder
+
+scaler = StandardScaler()
+iso_forest = IsolationForest(contamination=0.05, random_state=42)
+
+# Train Autoencoder on synthetic normal data
+def generate_vitals(n=500):
+    heart_rate = np.random.normal(75, 5, n)
+    spo2 = np.random.normal(98, 1, n)
+    temperature = np.random.normal(37, 0.5, n)
+    blood_pressure = np.random.normal(120, 10, n)
+    return np.column_stack([heart_rate, spo2, temperature, blood_pressure])
+
+train_data = generate_vitals()
+train_scaled = scaler.fit_transform(train_data)
+autoencoder = build_autoencoder(train_scaled.shape[1])
+autoencoder.fit(train_scaled, train_scaled, epochs=50, batch_size=32, verbose=0)
+iso_forest.fit(train_scaled)
+
+# -----------------------------
+# Severity Classification
+# -----------------------------
+def classify_severity(score):
+    if score < 0.5: return "LOW"
+    elif score < 1.5: return "MEDIUM"
+    else: return "HIGH"
+
+def send_alert(severity, vitals):
+    if severity == "HIGH":
+        msg = MIMEText(f"Critical anomaly detected!\nVitals: {vitals}")
+        msg["Subject"] = "Healthcare Alert - HIGH Severity"
+        msg["From"] = "monitor@system.com"
+        msg["To"] = "admin@hospital.com"
+        with smtplib.SMTP("localhost") as server:
+            server.send_message(msg)
+        print("Alert sent!")
+
+# -----------------------------
+# Kafka Producer (Simulation)
+# -----------------------------
+producer = KafkaProducer(bootstrap_servers="localhost:9092",
+                         value_serializer=lambda v: json.dumps(v).encode("utf-8"))
+
+def simulate_producer():
+    while True:
+        vitals = {
+            "heart_rate": float(np.random.normal(75, 5)),
+            "spo2": float(np.random.normal(98, 1)),
+            "temperature": float(np.random.normal(37, 0.5)),
+            "blood_pressure": float(np.random.normal(120, 10))
+        }
+        producer.send("patient_vitals", vitals)
+        print("Produced:", vitals)
+        time.sleep(2)
+
+# -----------------------------
+# Kafka Consumer + Processing
+# -----------------------------
+consumer = KafkaConsumer("patient_vitals",
+                         bootstrap_servers="localhost:9092",
+                         value_deserializer=lambda m: json.loads(m.decode("utf-8")))
+
+def process_consumer():
+    for msg in consumer:
+        vitals = msg.value
+        X = np.array([[vitals["heart_rate"], vitals["spo2"], vitals["temperature"], vitals["blood_pressure"]]])
+        X_scaled = scaler.transform(X)
+
+        recon = autoencoder.predict(X_scaled)
+        mse = np.mean(np.power(X_scaled - recon, 2))
+        iso_score = -iso_forest.score_samples(X_scaled)[0]
+
+        combined = (mse + iso_score) / 2
+        severity = classify_severity(combined)
+
+        cur.execute("INSERT INTO anomalies (heart_rate, spo2, temperature, blood_pressure, score, severity) VALUES (%s,%s,%s,%s,%s,%s)",
+                    (vitals["heart_rate"], vitals["spo2"], vitals["temperature"], vitals["blood_pressure"], combined, severity))
+        conn.commit()
+
+        print("Stored anomaly:", vitals, "Severity:", severity)
+        send_alert(severity, vitals)
+
+# -----------------------------
+# Flask Dashboard
+# -----------------------------
+app = Flask(__name__)
+
+@app.route("/")
+def index():
+    df = pd.read_sql("SELECT * FROM anomalies ORDER BY id DESC LIMIT 50", conn)
+    return render_template("dashboard.html", tables=[df.to_html(classes="data")], titles=df.columns.values)
+
+# -----------------------------
+# Entry Point
+# -----------------------------
+if __name__ == "__main__":
+    # Run either producer, consumer, or dashboard depending on your role
+    # Example: python healthcare_monitoring.py producer
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "producer":
+        simulate_producer()
+    elif len(sys.argv) > 1 and sys.argv[1] == "consumer":
+        process_consumer()
+    elif len(sys.argv) > 1 and sys.argv[1] == "dashboard":
+        app.run(debug=True)
+    else:
+        print("Usage: python healthcare_monitoring.py [producer|consumer|dashboard]")

@@ -1,0 +1,110 @@
+# ============================
+# AI-Driven Healthcare Anomaly Detection
+# Milestone 4: Real-Time Streaming & Alerting System
+# ============================
+
+from kafka import KafkaProducer, KafkaConsumer
+import json, time, random, smtplib
+from email.mime.text import MIMEText
+from sklearn.ensemble import IsolationForest
+import numpy as np
+
+# ----------------------------
+# Kafka Producer (Simulated Patient Vitals)
+# ----------------------------
+producer = KafkaProducer(
+    bootstrap_servers='localhost:9092',
+    value_serializer=lambda v: json.dumps(v).encode('utf-8')
+)
+
+def generate_vitals(patient_id):
+    return {
+        "patient_id": patient_id,
+        "heart_rate": random.randint(60, 120),
+        "spo2": random.randint(85, 100),
+        "temperature": round(random.uniform(36.0, 39.0), 1),
+        "blood_pressure": random.randint(90, 160)
+    }
+
+def produce_data():
+    while True:
+        data = generate_vitals(patient_id=random.randint(1, 5))
+        producer.send('patient_vitals', data)
+        print("Produced:", data)
+        time.sleep(2)
+
+# ----------------------------
+# Anomaly Detection Model
+# ----------------------------
+# Train Isolation Forest on normal baseline vitals
+model = IsolationForest(contamination=0.1, random_state=42)
+baseline = np.array([[70, 98, 37.0, 120]])  # Normal baseline
+model.fit(baseline)
+
+def classify_severity(score):
+    if score > -0.1: return "LOW"
+    elif score > -0.3: return "MEDIUM"
+    else: return "HIGH"
+
+# ----------------------------
+# Email Alerting System
+# ----------------------------
+def send_email_alert(vitals, severity, key_vital):
+    body = f"""
+    ALERT: Critical anomaly detected!
+    Patient ID: {vitals['patient_id']}
+    Severity: {severity}
+    Key Vital Sign: {key_vital}
+    Current Vitals: {vitals}
+    """
+
+    msg = MIMEText(body)
+    msg['Subject'] = f"Critical Health Alert - Patient {vitals['patient_id']}"
+    msg['From'] = "monitoring-system@example.com"
+    msg['To'] = "admin@example.com"
+
+    try:
+        with smtplib.SMTP('localhost') as server:
+            server.send_message(msg)
+        print("Email alert sent!")
+    except Exception as e:
+        print("Email sending failed:", e)
+
+# ----------------------------
+# Kafka Consumer + Real-Time Inference
+# ----------------------------
+def consume_and_detect():
+    consumer = KafkaConsumer(
+        'patient_vitals',
+        bootstrap_servers='localhost:9092',
+        value_deserializer=lambda m: json.loads(m.decode('utf-8'))
+    )
+
+    for msg in consumer:
+        vitals = msg.value
+        features = np.array([[vitals["heart_rate"], vitals["spo2"], vitals["temperature"], vitals["blood_pressure"]]])
+        score = model.decision_function(features)[0]
+        severity = classify_severity(score)
+
+        # Explainable insight: most abnormal vital
+        diffs = {
+            "heart_rate": abs(vitals["heart_rate"] - 70),
+            "spo2": abs(vitals["spo2"] - 98),
+            "temperature": abs(vitals["temperature"] - 37.0),
+            "blood_pressure": abs(vitals["blood_pressure"] - 120)
+        }
+        key_vital = max(diffs, key=diffs.get)
+
+        print(f"Patient {vitals['patient_id']} anomaly detected! Severity: {severity}, Cause: {key_vital}")
+
+        if severity == "HIGH":
+            send_email_alert(vitals, severity, key_vital)
+
+# ----------------------------
+# Main Entry Point
+# ----------------------------
+if __name__ == "__main__":
+    # Run producer and consumer in parallel (simplified demo)
+    import threading
+    threading.Thread(target=produce_data, daemon=True).start()
+    consume_and_detect()
