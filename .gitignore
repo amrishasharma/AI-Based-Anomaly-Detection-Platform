@@ -1,0 +1,13 @@
+# Virtual Environment
+venv/
+.env
+
+# MacOS specific
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Jupyter
+.ipynb_checkpoints
