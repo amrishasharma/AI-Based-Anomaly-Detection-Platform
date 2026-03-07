@@ -1,0 +1,10 @@
+pandas
+numpy
+scikit-learn
+tensorflow
+keras
+kafka-python
+psycopg2-binary
+flask
+flask-cors
+matplotlib
