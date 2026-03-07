@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Anomaly Detection Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+
+<body>
+
+<h2>Sensor Data Dashboard</h2>
+
+<canvas id="chart" width="400" height="200"></canvas>
+
+<script>
+
+const sensorData = [30, 45, 60, 80, 50];
+
+const ctx = document.getElementById('chart');
+
+new Chart(ctx, {
+type: 'line',
+data: {
+labels: ["1","2","3","4","5"],
+datasets: [{
+label: 'Sensor Values',
+data: sensorData
+}]
+}
+});
+
+</script>
+
+</body>
+</html>
